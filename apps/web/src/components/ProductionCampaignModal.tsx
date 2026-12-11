@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useI18n } from "../i18n";
 import { getOpenDesignHost } from "@open-design/host";
 import { openExternalUrl } from "../providers/registry";
@@ -12,6 +12,7 @@ import {
 	focusWebTouchpointModal,
 	readWebTouchpointHostContext,
 	lockWebTouchpointModalScroll,
+	ownsWebTouchpointModalKeyboard,
 	supportsWebTouchpointCapabilities,
 	trapWebTouchpointModalFocus,
 	verifyWebTouchpoint,
@@ -279,13 +280,6 @@ export function ProductionCampaignModal({
 	// recorded activity stays closed, as does a dismissed one.
 	const [dismissedTestCampaigns, setDismissedTestCampaigns] = useState<ReadonlySet<string>>(() => new Set());
 	const openTestCampaign = useRef<OpenTestPresentation | null>(null);
-	const [replaySelection, setReplaySelection] = useState<string | null>(null);
-	const replayKey = testRuntime && sessionSubject ? JSON.stringify([
-		sessionSubject, testRuntime.selectionKey, testRuntime.deployment.id, testRuntime.deployment.snapshotHash,
-		testRuntime.context.testerMemberId,
-	]) : null;
-	const replaying = replayKey !== null && replaySelection === replayKey;
-	useEffect(() => { setReplaySelection(null); }, [replayKey]);
 	const testActivityId = testDecision?.activityId;
 	const testCampaignKey = testDecision
 		? JSON.stringify([sessionSubject, testActivityId])
@@ -304,14 +298,13 @@ export function ProductionCampaignModal({
 		(!continuesOpenTestCampaign &&
 			!!sessionSubject &&
 			!!testActivityId &&
-			wasDisplayed(sessionSubject, testActivityId) && !replaying);
+			wasDisplayed(sessionSubject, testActivityId));
 	if (testCampaignKey !== null && testSelectionKey !== null)
 		openTestCampaign.current =
 			authenticated && !testClosed
 				? { campaignKey: testCampaignKey, selectionKey: testSelectionKey }
 				: null;
 	const closeTestModal = useCallback(() => {
-		setReplaySelection(null);
 		if (testCampaignKey !== null) {
 			setDismissedTestCampaigns(previous => new Set([...previous, testCampaignKey]));
 		}
@@ -612,23 +605,29 @@ export function ProductionCampaignModal({
 	useEffect(() => {
 		presentedMount?.record();
 	}, [presentedMount]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!decision || !productionPresented) return;
+		const modal = modalRef.current;
 		restoreFocus.current =
 			document.activeElement instanceof HTMLElement
 				? document.activeElement
 				: null;
 		const releaseScrollLock = lockWebTouchpointModalScroll();
 		const key = (event: KeyboardEvent) => {
-			if (event.key === "Escape") closeProductionModal();
-			else trapWebTouchpointModalFocus(event, modalRef.current);
+			if (event.defaultPrevented) return;
+			if (event.key === "Escape") {
+				if (!ownsWebTouchpointModalKeyboard(modalRef.current)) return;
+				event.preventDefault();
+				closeProductionModal();
+			} else trapWebTouchpointModalFocus(event, modalRef.current);
 		};
 		document.addEventListener("keydown", key);
 		queueMicrotask(() => focusWebTouchpointModal(modalRef.current));
 		return () => {
 			document.removeEventListener("keydown", key);
 			releaseScrollLock();
-			restoreFocus.current?.focus();
+			if (ownsWebTouchpointModalKeyboard(modal))
+				restoreFocus.current?.focus({ preventScroll: true });
 		};
 	}, [closeProductionModal, decision, productionPresented]);
 	useEffect(() => {
@@ -640,23 +639,29 @@ export function ProductionCampaignModal({
 	useEffect(() => {
 		if (!testDecision || testClosed || !authenticated) setTestPresented(false);
 	}, [authenticated, testClosed, testDecision]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!testDecision || testClosed || !authenticated || !testPresented) return;
+		const modal = modalRef.current;
 		const previous =
 			document.activeElement instanceof HTMLElement
 				? document.activeElement
 				: null;
 		const releaseScrollLock = lockWebTouchpointModalScroll();
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") closeTestModal();
-			else trapWebTouchpointModalFocus(event, modalRef.current);
+			if (event.defaultPrevented) return;
+			if (event.key === "Escape") {
+				if (!ownsWebTouchpointModalKeyboard(modalRef.current)) return;
+				event.preventDefault();
+				closeTestModal();
+			} else trapWebTouchpointModalFocus(event, modalRef.current);
 		};
 		document.addEventListener("keydown", onKeyDown);
 		queueMicrotask(() => focusWebTouchpointModal(modalRef.current));
 		return () => {
 			document.removeEventListener("keydown", onKeyDown);
 			releaseScrollLock();
-			previous?.focus();
+			if (ownsWebTouchpointModalKeyboard(modal))
+				previous?.focus({ preventScroll: true });
 		};
 	}, [authenticated, testClosed, testDecision, testPresented, closeTestModal]);
 	const onTestVisible = useCallback(
@@ -685,15 +690,7 @@ export function ProductionCampaignModal({
 		);
 	}
 	if (authenticated && sessionSubject && testRuntime && testDecision && testClosed && testRuntime.isAuthorized()) {
-		return <button type="button" className={styles.replay} onClick={() => {
-			if (!testRuntime.isAuthorized() || !replayKey || !testCampaignKey) return;
-			setReplaySelection(replayKey);
-			setDismissedTestCampaigns(previous => {
-				const next = new Set(previous);
-				next.delete(testCampaignKey);
-				return next;
-			});
-		}}>{t("campaign.testReplay")}</button>;
+		return null;
 	}
 	return authenticated && decision?.sessionSubject === sessionSubject ? (
 		<CampaignModalFrame presented={productionPresented} label="Campaign" modalRef={modalRef}>
